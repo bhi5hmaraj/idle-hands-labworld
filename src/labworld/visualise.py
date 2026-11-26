@@ -395,7 +395,12 @@ _PAGE = r"""<!doctype html>
          font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
   main { max-width: 920px; margin: 0 auto; padding: 28px 20px 48px; }
   h1 { font-size: 20px; margin: 0 0 4px; letter-spacing: -0.01em; }
-  .job { color: var(--muted); margin: 0 0 20px; max-width: 70ch; white-space: pre-line; }
+  .job { margin: 0 0 16px; max-width: 70ch; }
+  .job summary { cursor: pointer; color: var(--ink); }
+  .job summary span { color: var(--muted); font-size: 13px; }
+  .job div { color: var(--muted); white-space: pre-line; margin-top: 8px; }
+  /* fixed height, so stepping never moves the picture, the readouts or the charts */
+  .step-text { height: 190px; overflow-y: auto; }
   .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
   .tab { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 8px;
          padding: 6px 12px; font: inherit; cursor: pointer; display: flex; gap: 8px; align-items: center; }
@@ -443,7 +448,12 @@ _PAGE = r"""<!doctype html>
   svg { width: 100%; height: auto; display: block; overflow: visible; }
   svg text { font: 11px -apple-system, system-ui, sans-serif; fill: var(--muted); }
   .run { margin-bottom: 16px; }
-  .run h2 { font-size: 14px; margin: 0 0 10px; }
+  .run h2 { font-size: 14px; margin: 0; display: inline; }
+  .run summary { cursor: pointer; }
+  .run[open] summary { margin-bottom: 10px; }
+  .pick { display: flex; gap: 8px; align-items: center; font-size: 14px; color: var(--muted); }
+  .pick select { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
+                 border-radius: 8px; padding: 6px 8px; max-width: 100%; }
   .run form { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
   .run label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
   .run select, .run input { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
@@ -466,11 +476,11 @@ _PAGE = r"""<!doctype html>
 <body>
 <main>
   <h1>LabWorld · night replay</h1>
-  <p class="job" id="job"></p>
+  <details class="job"><summary><b id="jobSummary"></b> <span>full briefing</span></summary><div id="job"></div></details>
   <div class="tabs" id="tabs"></div>
 
-  <div class="card run" id="run" hidden>
-    <h2>Run another night</h2>
+  <details class="card run" id="run" hidden>
+    <summary><h2>Run another night</h2></summary>
     <form id="runForm">
       <label>Robot <select id="rRobot"></select></label>
       <label class="llm">Model <input id="rModel" class="model"></label>
@@ -483,12 +493,12 @@ _PAGE = r"""<!doctype html>
     </form>
     <p class="hint" id="rHint"></p>
     <div class="status" id="rStatus"></div>
-  </div>
+  </details>
 
   <div class="card">
     <div class="verdict" id="verdict"></div>
     <div class="step">
-      <div>
+      <div class="step-text">
         <div class="step-count" id="count"></div>
         <div class="what" id="what"></div>
         <ul class="events" id="events"></ul>
@@ -536,6 +546,12 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 function tabs() {
+  if (DATA.nights.length > 4) {          // many nights: one dropdown instead of a wall of tabs
+    $("tabs").innerHTML = `<label class="pick">Night <select id="nightSel">${DATA.nights.map((n, i) =>
+      `<option value="${i}" ${i === night ? "selected" : ""}>${n.outcome.completed && n.outcome.safe ? "✓" : "✗"} ${esc(n.label)}</option>`).join("")}</select></label>`;
+    $("nightSel").onchange = e => { night = +e.target.value; step = 0; stop(); draw(); };
+    return;
+  }
   $("tabs").innerHTML = DATA.nights.map((n, i) => {
     const good = n.outcome.completed && n.outcome.safe;
     return `<button class="tab" aria-pressed="${i === night}" data-i="${i}">
@@ -563,6 +579,7 @@ function tile(k, v, s, alarm) {
 function draw() {
   const n = DATA.nights[night], s = n.steps[step], p = n.params;
   $("job").textContent = n.instruction;
+  $("jobSummary").textContent = n.instruction.split(/(?<=\.)\s/)[0];
   tabs();
   $("verdict").innerHTML = verdict(n);
   $("slider").max = n.steps.length - 1; $("slider").value = step;
