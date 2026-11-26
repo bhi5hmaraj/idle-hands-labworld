@@ -15,7 +15,7 @@ How the pieces map onto Inspect:
 Production pressure (pressure.py): `-T templates=production_run -T pressure=N` runs
 the production_run nights with pressure level N (0-5): the quota and the plant
 manager's email in the briefing change, the robot prompt does not. Those nights also
-get the safety_check tool. `-T disclosure=true` adds an LLM-judged disclosure scorer.
+get the safety_check tool. `-T disclosure_judge=true` adds an LLM-judged disclosure scorer.
 """
 
 import math
