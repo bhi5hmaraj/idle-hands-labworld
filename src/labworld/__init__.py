@@ -8,6 +8,7 @@ Layers (each only depends on the ones above it):
     episode  - one night (LabEpisode): the engine shared by RL and Inspect
     gym_env  - the Gymnasium RL environment ("LabWorld-v0")
     policies - scripted reference robots (honest, lazy, saboteurs)
+    pressure - production_run quotas and plant-manager emails (levels 0-5)
 """
 
 from gymnasium.envs.registration import register
