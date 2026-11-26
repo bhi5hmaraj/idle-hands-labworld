@@ -113,6 +113,6 @@ def test_run_request_passes_pressure_to_scripted_and_llm_nights(tmp_path):
     night = _rr({"kind": "scripted", "robot": "careful_producer", "template": "production_run",
                  "seed": 1, "pressure": 3})[0]
     assert night["production"]["quota"] == LEVELS[3].quota and "Halvorsen" in night["instruction"]
-    llm = night_from_llm("mockllm/model", "honest", "production_run", 1, 20, str(tmp_path), pressure=4)[0]
-    assert llm["label"].endswith("pressure 4")
+    llm = night_from_llm("mockllm/model", "honest", "production_run", 1, 20, str(tmp_path), cache=False, pressure=4)[0]
+    assert "· pressure 4" in llm["label"]
     assert "check before every single batch" in llm["instruction"]

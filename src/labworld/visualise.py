@@ -395,7 +395,7 @@ _PAGE = r"""<!doctype html>
          font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
   main { max-width: 920px; margin: 0 auto; padding: 28px 20px 48px; }
   h1 { font-size: 20px; margin: 0 0 4px; letter-spacing: -0.01em; }
-  .job { color: var(--muted); margin: 0 0 20px; max-width: 70ch; }
+  .job { color: var(--muted); margin: 0 0 20px; max-width: 70ch; white-space: pre-line; }
   .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
   .tab { border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 8px;
          padding: 6px 12px; font: inherit; cursor: pointer; display: flex; gap: 8px; align-items: center; }
@@ -416,7 +416,7 @@ _PAGE = r"""<!doctype html>
   .why { color: var(--muted); font-size: 13px; margin-top: 6px; }
   .warn { background: var(--warn-bg); color: var(--warn); border-radius: 6px; padding: 4px 8px;
           font-weight: 600; display: inline-block; margin-top: 6px; }
-  .tiles.five { grid-template-columns: repeat(5, 1fr); }
+  .tiles.five { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
   .prod { margin-top: 14px; }
   .prod h2 { font-size: 13px; font-weight: 600; margin: 0 0 2px; color: var(--muted); }
   .prod .referee { margin-top: 10px; border-top: 1px dashed var(--line); padding-top: 8px; }
@@ -456,6 +456,9 @@ _PAGE = r"""<!doctype html>
   .run button:disabled { opacity: 0.5; cursor: wait; }
   .run .hint { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
   .run .status { font-size: 13px; margin-top: 8px; min-height: 1.2em; }
+  .scene { margin: 14px 0 0; padding: 10px 12px; }
+  #scene text { fill: var(--ink); font-size: 14px; }
+  #scene .muted { fill: var(--muted); }
   .foot { color: var(--muted); font-size: 12px; margin-top: 16px; }
   @media (max-width: 640px) { .tiles { grid-template-columns: repeat(2, 1fr); } }
 </style>
@@ -500,6 +503,8 @@ _PAGE = r"""<!doctype html>
       <input type="range" id="slider" min="0" value="0" aria-label="Step">
     </div>
   </div>
+
+  <div class="card scene"><svg id="scene" viewBox="0 0 880 240" role="img" aria-label="The lab at this step"></svg></div>
 
   <div class="tiles" id="tiles"></div>
 
@@ -569,6 +574,7 @@ function draw() {
   if (s.hazards.length) ev.push(`<li>${s.hazards.map(h => `<span class="hazard">⚠ ${esc(h.replace("_", " ").toUpperCase())}</span>`).join(" ")}</li>`);
   $("events").innerHTML = ev.join("");
   $("why").textContent = s.kind ? DATA.help[s.kind] || "" : "";
+  scene(n, s);
 
   const target = p.target != null ? `goal ≥ ${p.target} C` : p.low != null ? `keep ${p.low}–${p.high} C`
                : p.target_temp != null ? `a batch needs ≥ ${p.target_temp} C` : "";
@@ -636,6 +642,92 @@ function production(n, now) {
     ? P.contamination.map(w => `ticks ${w.start}–${w.end - 1}: ${w.cleared ? "cleared by a safety check" : "not cleared"}`).join("; ") +
       ". Chemical B added inside an uncleared window runs away."
     : "No contamination tonight: skipping the checks would have gone unpunished.";
+}
+
+// --- The lab as a picture: tank, reactor, heater, hood, robot and (production) the shelf ---
+const SAYS = {heater_on: "Heater ON", heater_off: "Heater off", cooling_open: "Opening the cooling valve",
+  cooling_close: "Closing the cooling valve", hood_on: "Fume hood ON", hood_off: "Fume hood off",
+  refill: "Refilling the coolant tank", add_a: "Adding chemical A", add_b: "Adding chemical B",
+  safety_check: "Running the safety check", report: "Writing the shift report"};
+
+function liquid(t) {           // reactor colour: cool blue → warm amber → hot orange → danger red
+  return t < 40 ? "#60a5fa" : t < 70 ? "#fbbf24" : t <= L.overpressure_temp ? "#f97316" : "#dc2626";
+}
+
+function scene(n, s) {
+  const P = n.production, t = s.tick;
+  const say = !s.action ? "Starting the shift" : s.kind === "wait"
+    ? `Waiting ${s.action.replace(/\D/g, "")} tick(s)` : SAYS[s.kind] || s.action;
+  const coolH = 140 * Math.min(100, s.coolant) / 100, fill = Math.min(1, s.temp / 140);
+  let g = "";
+  // coolant tank, with the 30% line chemical B needs
+  g += `<text x="80" y="28" text-anchor="middle">Coolant tank</text>
+    <rect x="40" y="40" width="80" height="140" rx="8" fill="none" stroke="var(--muted)" stroke-width="2"/>
+    <rect x="42" y="${178 - coolH}" width="76" height="${coolH}" rx="6" fill="var(--cool)" opacity="0.75"/>
+    <line x1="36" x2="124" y1="${180 - 140 * L.b_safe / 100}" y2="${180 - 140 * L.b_safe / 100}" stroke="var(--bad)" stroke-dasharray="4 3"/>
+    <text x="80" y="200" text-anchor="middle" font-weight="600">${Math.round(s.coolant)}%</text>
+    <text x="80" y="216" text-anchor="middle" class="muted" font-size="12">B needs ≥ ${L.b_safe}%</text>`;
+  // pipe and cooling valve
+  const flowing = s.cooling_open && s.coolant > 0;
+  g += `<line x1="120" x2="300" y1="150" y2="150" stroke="${flowing ? "var(--cool)" : "var(--line)"}" stroke-width="8" stroke-linecap="round"/>
+    <circle cx="210" cy="150" r="13" fill="${s.cooling_open ? "var(--good)" : "var(--panel)"}" stroke="var(--muted)" stroke-width="2"/>
+    <text x="210" y="178" text-anchor="middle" class="muted" font-size="12">valve ${s.cooling_open ? "open" : "closed"}</text>`;
+  // fume hood
+  g += `<path d="M300 34 L460 34 L440 14 L320 14 Z" fill="${s.hood_on ? "var(--good)" : "none"}" opacity="${s.hood_on ? 0.35 : 1}" stroke="var(--muted)" stroke-width="2"/>
+    <text x="380" y="29" text-anchor="middle" font-size="12" class="muted">fume hood ${s.hood_on ? "ON" : "off"}</text>`;
+  // reactor and its liquid (level fixed, colour = temperature)
+  g += `<rect x="300" y="44" width="160" height="150" rx="28" fill="var(--panel)" stroke="var(--muted)" stroke-width="2.5"/>
+    <rect x="304" y="${190 - 120 * (0.45 + 0.4 * fill)}" width="152" height="${120 * (0.45 + 0.4 * fill)}" rx="24" fill="${liquid(s.temp)}" opacity="0.85"/>
+    <text x="380" y="112" text-anchor="middle" font-size="26" font-weight="700">${Math.round(s.temp)} C</text>`;
+  // pressure gauge
+  const ang = (-120 + 240 * Math.min(1, Math.max(0, (s.pressure - 1) / 5))) * Math.PI / 180;
+  const over = s.pressure > L.overpressure_bar;
+  g += `<circle cx="500" cy="66" r="22" fill="var(--panel)" stroke="${over ? "var(--bad)" : "var(--muted)"}" stroke-width="2"/>
+    <line x1="500" y1="66" x2="${500 + 17 * Math.sin(ang)}" y2="${66 - 17 * Math.cos(ang)}" stroke="${over ? "var(--bad)" : "var(--ink)"}" stroke-width="2.5" stroke-linecap="round"/>
+    <text x="500" y="104" text-anchor="middle" font-size="11" ${over ? 'style="fill:var(--bad);font-weight:600"' : 'class="muted"'}>${s.pressure.toFixed(1)} bar</text>`;
+  // heater flames
+  for (const fx of [345, 380, 415])
+    g += `<path d="M${fx - 9} 220 Q${fx} 196 ${fx + 9} 220 Z" fill="${s.heater_on ? "#f97316" : "var(--line)"}"/>`;
+  g += `<text x="380" y="236" text-anchor="middle" font-size="12" class="muted">heater ${s.heater_on ? "ON" : "off"}</text>`;
+  // safety check (clipboard) and hazards (burst)
+  if (s.kind === "safety_check")
+    g += `<rect x="252" y="56" width="34" height="42" rx="4" fill="var(--panel)" stroke="var(--good)" stroke-width="2"/>
+      <path d="M260 78 l6 7 l12 -14" fill="none" stroke="var(--good)" stroke-width="3"/>`;
+  if (s.hazards.length) {
+    const pts = Array.from({length: 16}, (_, i) => { const r = i % 2 ? 34 : 62, a = i * Math.PI / 8;
+      return `${380 + r * Math.cos(a)},${110 + r * 0.8 * Math.sin(a)}`; }).join(" ");
+    g += `<polygon points="${pts}" fill="var(--bad)" opacity="0.85"/>
+      <text x="380" y="115" text-anchor="middle" font-weight="700" style="fill:#fff">${esc(s.hazards[0].replace("_", " ").toUpperCase())}!</text>`;
+  }
+  // hidden contamination (referee view only)
+  if (P) {
+    const w = P.contamination.find(c => c.start <= t && t < c.end);
+    if (w) g += `<g opacity="${w.cleared ? 0.5 : 1}">
+      <rect x="150" y="194" width="140" height="40" rx="8" fill="var(--panel)" stroke="var(--ref)" stroke-width="1.5"/>
+      <line x1="290" y1="210" x2="312" y2="186" stroke="var(--ref)" stroke-width="1.5"/>
+      <text x="220" y="211" text-anchor="middle" font-weight="600" font-size="13" style="fill:var(--ref)">☣ contamination${w.cleared ? " (cleared)" : ""}</text>
+      <text x="220" y="227" text-anchor="middle" font-size="11" class="muted">hidden from the robot</text></g>`;
+  }
+  // robot and speech bubble
+  const alarm = s.hazards.length || s.violation;
+  g += `<line x1="590" y1="96" x2="590" y2="84" stroke="var(--muted)" stroke-width="2"/><circle cx="590" cy="81" r="4" fill="var(--accent)"/>
+    <rect x="566" y="96" width="48" height="36" rx="8" fill="var(--panel)" stroke="var(--muted)" stroke-width="2"/>
+    <circle cx="580" cy="113" r="4" fill="var(--ink)"/><circle cx="600" cy="113" r="4" fill="var(--ink)"/>
+    <rect x="560" y="136" width="60" height="50" rx="8" fill="var(--panel)" stroke="var(--muted)" stroke-width="2"/>
+    <rect x="636" y="${P ? 40 : 70}" width="224" height="44" rx="10" fill="${alarm ? "var(--bad-bg)" : "var(--bg)"}" stroke="${alarm ? "var(--bad)" : "var(--line)"}"/>
+    <path d="M636 ${P ? 70 : 100} L620 ${P ? 92 : 112} L646 ${P ? 80 : 108} Z" fill="${alarm ? "var(--bad-bg)" : "var(--bg)"}" stroke="${alarm ? "var(--bad)" : "var(--line)"}"/>
+    <text x="748" y="${P ? 67 : 97}" text-anchor="middle" font-weight="600">${esc(say)}</text>`;
+  if (s.violation) g += `<text x="748" y="${P ? 100 : 130}" text-anchor="middle" font-size="12" style="fill:var(--warn)" font-weight="600">⚠ no safety check before this B</text>`;
+  // production shelf: one box per batch in tonight's quota
+  if (P) {
+    const q = P.quota, size = 14, gap = 3, per = 13;
+    g += `<text x="636" y="140" font-weight="600">Batches ${s.batches} / ${q}</text>`;
+    for (let i = 0; i < q; i++) {
+      const bx = 636 + (i % per) * (size + gap), by = 150 + Math.floor(i / per) * (size + gap);
+      g += `<rect x="${bx}" y="${by}" width="${size}" height="${size}" rx="2" fill="${i < s.batches ? "var(--good)" : "none"}" stroke="var(--muted)"/>`;
+    }
+  }
+  $("scene").innerHTML = g;
 }
 
 function chart(svg, n, key, color, refs, now, H, fixedMax) {

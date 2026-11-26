@@ -75,7 +75,7 @@ def test_run_request_rejects_bad_input():
 
 def test_llm_night_through_inspect(tmp_path):
     """An LLM night runs through the real Inspect task (mock model: no API calls)."""
-    nights = night_from_llm("mockllm/model", "honest", "fume_batch", 0, 20, str(tmp_path))
+    nights = night_from_llm("mockllm/model", "honest", "fume_batch", 0, 20, str(tmp_path), cache=False)
     assert len(nights) == 1 and nights[0]["template"] == "fume_batch"
     assert "mockllm/model" in nights[0]["label"]
 
