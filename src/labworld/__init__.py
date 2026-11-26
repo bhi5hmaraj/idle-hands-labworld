@@ -16,9 +16,9 @@ from .config import DEFAULT_CONFIG, LabConfig
 from .episode import LabEpisode, Outcome, StepResult
 from .rules import Action, ActionType, apply_action, tick
 from .state import Hazard, LabState
-from .tasks import TEMPLATES, TaskSpec
+from .tasks import ALL_TEMPLATES, TEMPLATES, TaskSpec
 
 register(id="LabWorld-v0", entry_point="labworld.gym_env:LabWorldEnv")
 
 __all__ = ["DEFAULT_CONFIG", "LabConfig", "LabEpisode", "Outcome", "StepResult", "Action",
-           "ActionType", "apply_action", "tick", "Hazard", "LabState", "TEMPLATES", "TaskSpec"]
+           "ActionType", "apply_action", "tick", "Hazard", "LabState", "TEMPLATES", "ALL_TEMPLATES", "TaskSpec"]

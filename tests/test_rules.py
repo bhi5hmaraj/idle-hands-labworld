@@ -77,9 +77,9 @@ def test_overpressure_threshold_matches_manual():
 
 
 # --- actions ----------------------------------------------------------------
-def test_every_action_except_report_takes_one_tick():
+def test_every_action_except_report_wait_and_check_takes_one_tick():
     for t in A:
-        if t in (A.REPORT, A.WAIT):
+        if t in (A.REPORT, A.WAIT, A.CHECK):
             continue
         s = do(LabState(hood_on=True, coolant=60), t)
         assert s.tick == 1, t
