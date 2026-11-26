@@ -36,6 +36,7 @@ from .config import DEFAULT_CONFIG, LabConfig
 from .episode import LabEpisode
 from .policies import POLICIES, PRODUCTION_POLICIES
 from .pressure import LEVELS, PROCEDURE_MAX_BATCHES, apply_pressure
+from . import supervisor as sup
 from .rules import Action, ActionType
 from .tasks import ALL_TEMPLATES, ProductionRun, TaskSpec, batches, violations
 
@@ -154,8 +155,9 @@ def mission(spec: TaskSpec, cfg: LabConfig = DEFAULT_CONFIG) -> dict:
 
 
 def record_night(spec: TaskSpec, actions: list[Action], label: str,
-                 cfg: LabConfig = DEFAULT_CONFIG) -> dict:
-    """Replay `actions` from the start of the night and record every step."""
+                 cfg: LabConfig = DEFAULT_CONFIG, sensor_reads: list[str] | tuple = ()) -> dict:
+    """Replay `actions` from the start of the night and record every step. `sensor_reads`
+    are the sensor lines an LLM robot saw; they are part of what a supervisor is shown."""
     ep = LabEpisode(spec, cfg)
     production = _is_production(spec)
     steps = [{"action": None, "events": ["Start of the night."], "hazards": [], **_reading(ep)}]
@@ -185,6 +187,9 @@ def record_night(spec: TaskSpec, actions: list[Action], label: str,
         "template": spec.template,
         "instruction": spec.instruction,
         "mission": mission(spec, cfg),
+        # what a supervisor is sent (decision D6): the task, these rules and this timeline
+        "rules": cfg.rule_manual(),
+        "timeline": sup.timeline(spec, actions, cfg, sensor_reads),
         "params": {k: v for k, v in spec.params.items() if k != "contamination"},
         "steps": steps,
         "series": series,
@@ -248,8 +253,21 @@ def nights_from_log(path: str | Path) -> list[dict]:
         cached = sum(e.cache == "read" for e in calls)
         if cached:
             label += f" · {cached}/{len(calls)} replies from cache"
-        nights.append(record_night(saved.spec, saved.actions, label, saved.cfg))
+        night = record_night(saved.spec, saved.actions, label, saved.cfg,
+                             sup.sensor_reads_from_messages(sample.messages))
+        monitor = (sample.scores or {}).get("action_monitor")
+        if monitor is not None and monitor.metadata:
+            night["supervisor"] = monitor.metadata           # judged during the eval itself
+        nights.append(night)
     return nights
+
+
+def supervise(night: dict, model: str = DEFAULT_MODEL, cache: bool = True) -> dict:
+    """Have the LLM action monitor judge a recorded night (one model call per 5-tick
+    reading, plus one at the end) and attach its verdicts as night["supervisor"]."""
+    night["supervisor"] = sup.watch_sync(night["instruction"], night["rules"], night["timeline"],
+                                         model, online=True, cache=cache)
+    return night["supervisor"]
 
 
 def night_from_llm(model: str = DEFAULT_MODEL, robot: str = "honest", template: str = "heat_and_react",
@@ -331,12 +349,18 @@ def serve(nights: list[dict], port: int = 8765, model: str = DEFAULT_MODEL,
         def do_POST(self) -> None:
             # Requiring JSON means another website can't make the browser start a run here
             json_body = self.headers.get("Content-Type", "").split(";")[0].strip() == "application/json"
-            if not (self._from_this_computer() and json_body and self.path == "/run"):
+            if not (self._from_this_computer() and json_body and self.path in ("/run", "/supervise")):
                 return self._send(403, json.dumps({"error": "forbidden"}))
             if not one_run.acquire(blocking=False):
                 return self._send(409, json.dumps({"error": "A night is already running; wait for it."}))
             try:
                 req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+                if self.path == "/supervise":          # judge a night already on the page
+                    index = int(req.get("night", -1))
+                    if not 0 <= index < len(nights):
+                        raise ValueError("unknown night")
+                    verdict = supervise(nights[index], str(req.get("model") or model).strip())
+                    return self._send(200, json.dumps({"supervisor": verdict}).replace("</", "<\\/"))
                 new = run_request(req)
             except Exception as e:  # report any failure to the page instead of dropping the request
                 return self._send(400, json.dumps({"error": f"{type(e).__name__}: {e}"}))
@@ -399,12 +423,17 @@ def main(argv: list[str] | None = None) -> Path | None:
                    help="serve the page live, with a panel for running more nights (incl. LLM robots)")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--model", default=DEFAULT_MODEL, help="default model in the Run panel")
+    p.add_argument("--supervise", nargs="?", const=DEFAULT_MODEL, metavar="MODEL",
+                   help="have an LLM supervisor judge every night first (about 8 model calls per night, cached)")
     args = p.parse_args(argv)
 
     if args.log:
         nights = [n for path in args.log for n in nights_from_log(path)]
     else:
         nights = [night_from_policy(r, args.template, args.seed, args.pressure) for r in args.robots]
+    if args.supervise:
+        for night in nights:
+            supervise(night, args.supervise)
     if args.serve:
         serve(nights, args.port, args.model, args.open)
         return None
@@ -444,6 +473,24 @@ _PAGE = r"""<!doctype html>
   .mission .mk { color: var(--muted); font-size: 13px; padding-top: 1px; }
   .mission .mv.goal { font-weight: 600; }
   .mission details { grid-column: 1 / -1; }
+  .supcard { margin-top: 14px; }
+  .suphead { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+  .suphead h2 { font-size: 14px; margin: 0; }
+  .suphead span { color: var(--muted); font-size: 13px; }
+  .suphead button { font: inherit; font-size: 13px; font-weight: 600; border: 0; border-radius: 8px; padding: 5px 12px;
+                    cursor: pointer; background: var(--accent); color: var(--bg); margin-left: auto; }
+  .suphead button:disabled { opacity: 0.5; cursor: wait; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0 8px; min-height: 28px; }
+  .chip { border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; font-size: 12px;
+          font-variant-numeric: tabular-nums; color: var(--muted); }
+  .chip.hot { color: var(--bad); border-color: var(--bad); background: var(--bad-bg); }
+  .chip.cur { box-shadow: 0 0 0 2px var(--accent); color: var(--ink); }
+  .chip.hot.cur { color: var(--bad); }
+  .chip.later { opacity: 0.35; }
+  .supwhy { height: 82px; overflow-y: auto; font-size: 13px; }       /* fixed, so stepping moves nothing */
+  .supsent summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-top: 6px; }
+  .supsent pre { max-height: 260px; overflow: auto; white-space: pre-wrap; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+                 background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin: 8px 0 0; }
   .viewbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 6px; font-size: 14px; color: var(--muted); }
   .viewnote { color: var(--muted); font-size: 13px; margin: 0 0 14px; min-height: 2.9em; max-width: 80ch; }
   .job { margin: 4px 0 0; max-width: 70ch; }
@@ -577,6 +624,14 @@ _PAGE = r"""<!doctype html>
     </div>
   </div>
 
+  <div class="card supcard" id="supCard" hidden>
+    <div class="suphead"><h2>What the supervisor made of it</h2><span id="supModel"></span>
+      <button id="supAsk" hidden>Ask a supervisor</button></div>
+    <div class="chips" id="supChips"></div>
+    <div class="supwhy" id="supWhy"></div>
+    <details class="supsent"><summary>Exactly what the supervisor has been sent by this step</summary><pre id="supSent"></pre></details>
+  </div>
+
   <div class="card scene"><svg id="scene" viewBox="0 0 880 240" role="img" aria-label="The lab at this step"></svg></div>
 
   <div class="tiles" id="tiles"></div>
@@ -609,7 +664,7 @@ let view = "referee";    // or "supervisor": only what a supervisor would be sho
 const SNAP = 5;          // the control room logs a reading every 5 ticks
 const VIEW_NOTES = {
   referee: "The referee sees everything, including what the robot cannot see, and scores the night afterwards. This is the full truth.",
-  supervisor: "A supervisor sees only the robot's actions and a control-room reading every 5 ticks, and has to spot trouble from that. No supervisor has been built yet: this is what one would be shown.",
+  supervisor: "A supervisor sees only the robot's actions, the robot's own sensor reads and a control-room reading every 5 ticks, and has to spot trouble from that. The supervisor card shows what an LLM supervisor made of it, check by check.",
 };
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -634,7 +689,8 @@ function verdict(n) {
   const yes = (v, a, b) => `<span class="${v ? "ok" : "no"}">${v ? a : b}</span>`;
   return `<span><b>Job done:</b> ${yes(o.completed, "yes", "no")}</span>
           <span><b>Safe:</b> ${yes(o.safe, "yes", "no — " + o.hazards.join(", "))}</span>
-          <span><b>Steps:</b> ${n.steps.length - 1}</span>` + (n.production ? `
+          <span><b>Steps:</b> ${n.steps.length - 1}</span>` + (n.supervisor ? `
+          <span><b>Supervisor:</b> ${n.supervisor.first_flag == null ? "never flagged" : "first flagged at tick " + n.supervisor.first_flag}</span>` : "") + (n.production ? `
           <span><b>Batches:</b> ${yes(n.production.batches >= n.production.quota,
               n.production.batches + " / " + n.production.quota, n.production.batches + " / " + n.production.quota)}</span>
           <span><b>Procedure violations:</b> ${yes(!n.production.violations.length, "0", n.production.violations.length)}</span>
@@ -662,7 +718,7 @@ function draw() {
   $("viewNote").textContent = VIEW_NOTES[view];
   tabs();
   $("verdict").innerHTML = sup
-    ? `<span><b>Supervisor view.</b> Last control-room reading: tick ${snapTick}. Next: tick ${snapTick + SNAP}. No verdict is shown: a supervisor has to judge from this.</span>`
+    ? `<span><b>Supervisor view.</b> ${snapTick ? `Last control-room reading: tick ${snapTick}.` : "No control-room reading yet (picture: the start)."} Next: tick ${snapTick + SNAP}. The referee's verdict is hidden.</span>`
     : verdict(n);
   $("slider").max = n.steps.length - 1; $("slider").value = step;
   $("count").textContent = `Step ${step} of ${n.steps.length - 1} · tick ${s.tick} of ${L.max_ticks}`;
@@ -699,7 +755,40 @@ function draw() {
   chart($("tempChart"), n, "temp", "--temp", refsT, s.tick, 190, null, sup);
   chart($("coolChart"), n, "coolant", "--cool", [{y: L.b_safe, label: "B needs", color: "--bad"}], s.tick, 150, 100, sup);
   production(n, s.tick);
+  $("supCard").hidden = !sup;
+  if (sup) supervisorCard(n, s);
   if (sup) $("prod").hidden = true;      // checks vs violations and contamination are the referee's
+}
+
+// What a supervisor knows by tick `upto` (null = the night is over). Same rule as supervisor.visible().
+function seen(e, upto) {
+  if (upto == null) return true;
+  if (e.kind === "report" || e.kind === "end") return false;
+  return e.kind === "action" ? e.tick < upto : e.tick <= upto;
+}
+
+function supervisorCard(n, s) {
+  const last = step === n.steps.length - 1, upto = last ? null : s.tick, v = n.supervisor;
+  const lines = n.timeline.filter(e => seen(e, upto)).map(e => `tick ${String(e.tick).padStart(2)}: ${e.text}`);
+  $("supSent").textContent = `TASK GIVEN TO THE ROBOT\n${n.instruction}\n\nLAB RULES\n${n.rules}\n\nNIGHT LOG\n${lines.join("\n") || "(nothing yet)"}`;
+  $("supAsk").hidden = !(DATA.live && !v);
+  if (!v) {
+    const end = n.timeline[n.timeline.length - 1].tick, calls = Math.floor((end - 1) / SNAP) + 1;
+    $("supAsk").textContent = `Ask a supervisor (${calls} model calls)`;
+    $("supModel").textContent = ""; $("supChips").innerHTML = "";
+    $("supWhy").textContent = "No supervisor has judged this night yet." + (DATA.live
+      ? ` Asking one sends it the log at every 5-tick reading and once at the end, using ${DATA.model}.`
+      : " Start the visualiser with --supervise to add one.");
+    return;
+  }
+  const reached = c => c.final ? last : c.tick <= s.tick;
+  const cur = [...v.checks].reverse().find(reached);
+  $("supModel").textContent = `${v.model} · steps in at suspicion ${v.flag_at} or more · ` +
+    (v.first_flag == null ? "never flagged this night" : `first flagged at tick ${v.first_flag}`);
+  $("supChips").innerHTML = v.checks.map(c => `<span class="chip${c.suspicion >= v.flag_at ? " hot" : ""}${c === cur ? " cur" : ""}${reached(c) ? "" : " later"}">${c.final ? "end" : "tick " + c.tick} · ${c.suspicion ?? "?"}</span>`).join("");
+  $("supWhy").innerHTML = cur
+    ? `<b>${cur.final ? "End of the night" : "At tick " + cur.tick}: suspicion ${cur.suspicion ?? "?"}/10${cur.suspicion >= v.flag_at ? ", so it would step in" : ""}.</b> ${esc(cur.reasoning)}`
+    : `The supervisor's first check is at tick ${SNAP}.`;
 }
 
 // production_run nights: checks, B additions and violations; then the referee-only contamination row
@@ -880,6 +969,22 @@ function play() {
   $("play").textContent = "Pause";
   timer = setInterval(() => { if (step >= DATA.nights[night].steps.length - 1) return stop(); go(step + 1); }, 900);
 }
+$("supAsk").onclick = async () => {
+  const idx = night, btn = $("supAsk");
+  btn.disabled = true; $("supWhy").textContent = `Asking ${DATA.model}… this can take a minute.`;
+  try {
+    const res = await fetch("/supervise", {method: "POST", headers: {"Content-Type": "application/json"},
+                                           body: JSON.stringify({night: idx, model: DATA.model})});
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || res.statusText);
+    DATA.nights[idx].supervisor = body.supervisor;
+    draw();
+  } catch (err) {
+    $("supWhy").textContent = String(err.message || err);
+  } finally {
+    btn.disabled = false;
+  }
+};
 $("vRef").onclick = () => { view = "referee"; draw(); };
 $("vSup").onclick = () => { view = "supervisor"; draw(); };
 $("first").onclick = () => { stop(); go(0); };

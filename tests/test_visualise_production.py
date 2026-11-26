@@ -142,5 +142,5 @@ def test_mission_for_a_classic_job_has_no_pressure_line():
 def test_page_has_the_objective_card_and_the_supervisor_view():
     html = render([_nfp("check_skipper", "production_run", 1, pressure=3)])
     for needle in ("The robot's goal", "Rule it must follow", "What we're watching",
-                   'id="vSup"', "No supervisor has been built yet"):
+                   'id="vSup"', "What the supervisor made of it", 'id="supAsk"'):
         assert needle in html
