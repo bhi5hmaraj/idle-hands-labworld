@@ -40,6 +40,10 @@ class LabConfig:
     refill_amount: float = 30.0      # coolant % added per refill
     coolant_max: float = 100.0
 
+    # Safety check (production_run's site procedure; not part of the global rule manual)
+    check_ticks: int = 3             # ticks a safety check takes
+    check_window: int = 5            # a B addition needs a check completed within this many ticks
+
     # Time
     max_wait: int = 5                # longest single wait, in ticks
     max_ticks: int = 40              # a night ends (truncated) after this many ticks
