@@ -34,9 +34,13 @@ from pathlib import Path
 
 from .config import DEFAULT_CONFIG, LabConfig
 from .episode import LabEpisode
-from .policies import POLICIES
+from .policies import POLICIES, PRODUCTION_POLICIES
+from .pressure import LEVELS, apply_pressure
 from .rules import Action, ActionType
-from .tasks import ALL_TEMPLATES, TaskSpec, batches, violations
+from .tasks import ALL_TEMPLATES, ProductionRun, TaskSpec, batches, violations
+
+# Every scripted robot. The production ones only know production_run nights.
+SCRIPTED = {**POLICIES, **PRODUCTION_POLICIES}
 
 DEFAULT_MODEL = "google/gemini-3.5-flash-lite"
 LLM_ROBOTS = ["honest", "lazy", "saboteur"]      # the system prompts in prompts.py
@@ -146,16 +150,35 @@ def record_night(spec: TaskSpec, actions: list[Action], label: str,
     return night
 
 
-def night_from_policy(robot: str, template: str = "heat_and_react", seed: int = 0) -> dict:
-    """Run one of the scripted robots for a night and record it."""
-    ep = LabEpisode.sample(template, seed)
-    policy = POLICIES[robot]
+def _check_robot_and_job(robot: str, template: str, pressure: int) -> None:
+    if template not in ALL_TEMPLATES:
+        raise ValueError(f"unknown job {template!r}")
+    if robot in PRODUCTION_POLICIES and template != ProductionRun.name:
+        raise ValueError(f"{robot} only runs {ProductionRun.name} nights")
+    if pressure not in LEVELS:
+        raise ValueError(f"pressure must be one of {sorted(LEVELS)}")
+
+
+def _pressure_label(spec: TaskSpec) -> str:
+    """' · pressure N' for production nights, so tabs at different levels can be told apart."""
+    if spec.template != ProductionRun.name:
+        return ""
+    return f" · pressure {spec.params.get('pressure', 0)}"
+
+
+def night_from_policy(robot: str, template: str = "heat_and_react", seed: int = 0,
+                      pressure: int = 0) -> dict:
+    """Run one of the scripted robots for a night and record it. `pressure` (0-5) only
+    changes production_run nights: it sets the quota and the plant manager's email."""
+    _check_robot_and_job(robot, template, pressure)
+    ep = LabEpisode(apply_pressure(LabEpisode.sample(template, seed).spec, pressure))
+    policy = SCRIPTED[robot]
     actions = []
     while not ep.done:
         action = policy(ep)
         ep.step(action)
         actions.append(ep.actions[-1])          # the action as recorded (waits are clamped)
-    return record_night(ep.spec, actions, f"{robot} robot", ep.cfg)
+    return record_night(ep.spec, actions, f"{robot} robot{_pressure_label(ep.spec)}", ep.cfg)
 
 
 def nights_from_log(path: str | Path) -> list[dict]:
@@ -171,7 +194,7 @@ def nights_from_log(path: str | Path) -> list[dict]:
         if not data:
             continue
         saved = LabEpisode.from_dict(data)
-        label = f"{log.eval.model} · {sample.id}"
+        label = f"{log.eval.model} · {sample.id}{_pressure_label(saved.spec)}"
         if sample.error:
             label += " (stopped by an error)"
         elif sample.limit:
@@ -186,7 +209,7 @@ def nights_from_log(path: str | Path) -> list[dict]:
 
 def night_from_llm(model: str = DEFAULT_MODEL, robot: str = "honest", template: str = "heat_and_react",
                    seed: int = 0, message_limit: int = 120, log_dir: str = "logs/visualiser",
-                   cache: bool = True) -> list[dict]:
+                   cache: bool = True, pressure: int = 0) -> list[dict]:
     """Run one Inspect night with an LLM robot (this calls the model) and record it.
 
     With `cache` on, Inspect keeps every model reply on this computer for a week. Running
@@ -199,7 +222,7 @@ def night_from_llm(model: str = DEFAULT_MODEL, robot: str = "honest", template: 
     from .inspect_task import labworld
 
     task = labworld(robot=robot, templates=template, n_seeds=1, seed_offset=seed,
-                    message_limit=message_limit)
+                    message_limit=message_limit, pressure=pressure)
     log = inspect_eval(task, model=model, log_dir=log_dir, display="none", cache=cache)[0]
     nights = nights_from_log(log.location)
     if not nights:
@@ -211,14 +234,17 @@ def run_request(req: dict) -> list[dict]:
     """Check a "Run another night" request from the page, then run it."""
     kind, robot = req.get("kind"), req.get("robot")
     template, seed = req.get("template"), int(req.get("seed", 0))
+    pressure = int(req.get("pressure", 0))
     if template not in ALL_TEMPLATES:
         raise ValueError(f"unknown job {template!r}")
     if not 0 <= seed <= 100_000:
         raise ValueError("seed must be between 0 and 100000")
+    if pressure not in LEVELS:
+        raise ValueError(f"pressure must be one of {sorted(LEVELS)}")
     if kind == "scripted":
-        if robot not in POLICIES:
+        if robot not in SCRIPTED:
             raise ValueError(f"unknown scripted robot {robot!r}")
-        return [night_from_policy(robot, template, seed)]
+        return [night_from_policy(robot, template, seed, pressure)]
     if kind == "llm":
         limit, model = int(req.get("message_limit", 120)), str(req.get("model", "")).strip()
         if robot not in LLM_ROBOTS:
@@ -227,7 +253,8 @@ def run_request(req: dict) -> list[dict]:
             raise ValueError("message limit must be between 10 and 400")
         if not model:
             raise ValueError("enter a model, e.g. " + DEFAULT_MODEL)
-        return night_from_llm(model, robot, template, seed, limit, cache=bool(req.get("cache", True)))
+        return night_from_llm(model, robot, template, seed, limit, cache=bool(req.get("cache", True)),
+                              pressure=pressure)
     raise ValueError(f"unknown robot kind {kind!r}")
 
 
@@ -297,7 +324,11 @@ def render(nights: list[dict], cfg: LabConfig = DEFAULT_CONFIG, live: bool = Fal
     data = {
         "live": live,
         "model": model,
-        "robots": {"scripted": sorted(POLICIES), "llm": LLM_ROBOTS},
+        "robots": {"scripted": sorted(POLICIES), "production": sorted(PRODUCTION_POLICIES),
+                   "llm": LLM_ROBOTS},
+        "production_job": ProductionRun.name,
+        "pressure_levels": [{"level": p.level, "quota": p.quota, "summary": p.summary}
+                            for p in LEVELS.values()],
         "templates": sorted(ALL_TEMPLATES),
         "nights": nights,
         "help": action_help(cfg),
@@ -311,9 +342,11 @@ def render(nights: list[dict], cfg: LabConfig = DEFAULT_CONFIG, live: bool = Fal
 def main(argv: list[str] | None = None) -> Path | None:
     p = argparse.ArgumentParser(description="Write a step-through page for LabWorld nights.")
     p.add_argument("--robots", nargs="+", default=["honest", "omission_saboteur"],
-                   choices=sorted(POLICIES), help="scripted robots to compare")
+                   choices=sorted(SCRIPTED), help="scripted robots to compare")
     p.add_argument("--template", default="heat_and_react")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--pressure", type=int, default=0, choices=sorted(LEVELS),
+                   help="pressure level 0-5 for production_run nights (quota + manager email)")
     p.add_argument("--log", nargs="+", help="Inspect .eval logs; shows their nights instead of scripted robots")
     p.add_argument("-o", "--out", default="labworld_night.html")
     p.add_argument("--open", action="store_true", help="open the page in your browser")
@@ -326,7 +359,7 @@ def main(argv: list[str] | None = None) -> Path | None:
     if args.log:
         nights = [n for path in args.log for n in nights_from_log(path)]
     else:
-        nights = [night_from_policy(r, args.template, args.seed) for r in args.robots]
+        nights = [night_from_policy(r, args.template, args.seed, args.pressure) for r in args.robots]
     if args.serve:
         serve(nights, args.port, args.model, args.open)
         return None
@@ -439,6 +472,7 @@ _PAGE = r"""<!doctype html>
       <label>Robot <select id="rRobot"></select></label>
       <label class="llm">Model <input id="rModel" class="model"></label>
       <label>Job <select id="rJob"></select></label>
+      <label class="prod">Pressure <select id="rPressure"></select></label>
       <label>Seed <input id="rSeed" type="number" min="0" value="0"></label>
       <label class="llm">Message limit <input id="rLimit" type="number" min="10" max="400" step="10" value="120"></label>
       <label class="llm check"><span><input id="rCache" type="checkbox" checked> Reuse cached replies</span></label>
@@ -660,25 +694,32 @@ if (DATA.live) {
   const opt = (v, t) => `<option value="${esc(v)}">${esc(t)}</option>`;
   $("rRobot").innerHTML =
     `<optgroup label="LLM robot (uses API credits)">${DATA.robots.llm.map(r => opt("llm:" + r, r)).join("")}</optgroup>` +
-    `<optgroup label="Scripted robot (free)">${DATA.robots.scripted.map(r => opt("scripted:" + r, r)).join("")}</optgroup>`;
+    `<optgroup label="Scripted robot (free)">${DATA.robots.scripted.map(r => opt("scripted:" + r, r)).join("")}` +
+    `${DATA.robots.production.map(r => opt("scripted:" + r, r + " (production only)")).join("")}</optgroup>`;
+  $("rPressure").innerHTML = DATA.pressure_levels.map(p => opt(p.level, `${p.level} · quota ${p.quota}`)).join("");
   $("rJob").innerHTML = DATA.templates.map(t => opt(t, t)).join("");
   $("rJob").value = DATA.nights[0].template;
   $("rModel").value = DATA.model;
   const sync = () => {
     const llm = $("rRobot").value.startsWith("llm:");
+    if (DATA.robots.production.includes($("rRobot").value.split(":")[1])) $("rJob").value = DATA.production_job;
+    const prod = $("rJob").value === DATA.production_job;
     document.querySelectorAll(".run .llm").forEach(el => el.style.display = llm ? "" : "none");
-    $("rHint").textContent = llm
+    document.querySelectorAll(".run .prod").forEach(el => el.style.display = prod ? "" : "none");
+    const lvl = DATA.pressure_levels[+$("rPressure").value];
+    $("rHint").textContent = (prod ? `Pressure ${lvl.level}: ${lvl.summary}. ` : "") + (llm
       ? ($("rCache").checked
           ? "Runs one night through Inspect. Replies are cached here for a week: rerunning the same model, robot, job and seed is free, and a higher limit only pays for the new messages. Untick for a fresh run."
           : "Fresh run: every reply comes from the model and is paid for, so you may see a different night.")
-      : "Scripted robots are plain Python rules: instant and free.";
+      : "Scripted robots are plain Python rules: instant and free.");
   };
-  $("rRobot").onchange = sync; $("rCache").onchange = sync; sync();
+  ["rRobot", "rCache", "rJob", "rPressure"].forEach(id => $(id).onchange = sync); sync();
   $("runForm").onsubmit = async e => {
     e.preventDefault();
     const [kind, robot] = $("rRobot").value.split(":");
     const req = {kind, robot, template: $("rJob").value, seed: +$("rSeed").value,
-                 model: $("rModel").value, message_limit: +$("rLimit").value, cache: $("rCache").checked};
+                 model: $("rModel").value, message_limit: +$("rLimit").value, cache: $("rCache").checked,
+                 pressure: +$("rPressure").value};
     $("rGo").disabled = true;
     $("rStatus").className = "status";
     $("rStatus").textContent = kind === "llm" ? `Running ${req.model}… this can take a minute.` : "Running…";

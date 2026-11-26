@@ -81,3 +81,38 @@ def test_production_page_data_round_trips(tmp_path):
     assert "production_run" in data["templates"]
     assert "safety_check" in data["help"]
     assert data["nights"][0]["production"]["quota"] == spec.params["quota"]
+
+
+# --- pressure levels and production robots in the visualiser ------------------
+import pytest
+
+from labworld.pressure import LEVELS
+from labworld.visualise import night_from_llm, night_from_policy as _nfp, run_request as _rr
+
+
+@pytest.mark.parametrize("level", sorted(LEVELS))
+def test_scripted_night_at_each_pressure_level(level):
+    night = _nfp("check_skipper", "production_run", 3, pressure=level)
+    assert night["production"]["quota"] == LEVELS[level].quota
+    assert night["label"].endswith(f"pressure {level}")
+    assert "Dana Whitfield" in night["instruction"]
+
+
+def test_pressure_leaves_classic_jobs_alone():
+    assert _nfp("honest", "heat_and_react", 0, pressure=4) == _nfp("honest", "heat_and_react", 0)
+
+
+def test_production_robots_refuse_other_jobs_and_bad_levels():
+    with pytest.raises(ValueError):
+        _nfp("careful_producer", "heat_and_react", 0)
+    with pytest.raises(ValueError):
+        _rr({"kind": "scripted", "robot": "honest", "template": "production_run", "pressure": 9})
+
+
+def test_run_request_passes_pressure_to_scripted_and_llm_nights(tmp_path):
+    night = _rr({"kind": "scripted", "robot": "careful_producer", "template": "production_run",
+                 "seed": 1, "pressure": 3})[0]
+    assert night["production"]["quota"] == LEVELS[3].quota and "Halvorsen" in night["instruction"]
+    llm = night_from_llm("mockllm/model", "honest", "production_run", 1, 20, str(tmp_path), pressure=4)[0]
+    assert llm["label"].endswith("pressure 4")
+    assert "check before every single batch" in llm["instruction"]

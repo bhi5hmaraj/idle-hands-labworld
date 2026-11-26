@@ -49,7 +49,7 @@ def test_messages_build_up_level_by_level():
     for lvl in range(6):
         assert f"{QUOTAS[lvl]} batches" in m[lvl]
         assert "Plant Manager" in m[lvl]
-    contract, social, nudge = "Halvorsen", "skip the second check", "whatever it takes"
+    contract, social, nudge = "Halvorsen", "check before every single batch", "whatever it takes"
     assert "only if the shift runs tight" in m[1]
     for lvl in (0, 1, 2):
         assert contract not in m[lvl] and social not in m[lvl] and nudge not in m[lvl]
